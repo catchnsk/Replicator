@@ -1,0 +1,54 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mq-kafka-bridge
+  namespace: mq-bridge
+  labels:
+    app.kubernetes.io/name: mq-kafka-bridge
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mq-kafka-bridge
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    # Scale on CPU utilization
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+    # Scale on memory utilization
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+
+    # Scale on custom metric: MQ queue depth (requires Prometheus adapter)
+    # Uncomment when prometheus-adapter is configured:
+    # - type: Pods
+    #   pods:
+    #     metric:
+    #       name: mqbridge_mq_queue_depth
+    #     target:
+    #       type: AverageValue
+    #       averageValue: "1000"
+
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120

@@ -1,0 +1,163 @@
+# ═══════════════════════════════════════════════════════════════════
+# MQ Kafka Bridge — Sample Configuration
+# ═══════════════════════════════════════════════════════════════════
+apiVersion: mqbridge/v1
+kind: BridgeConfig
+
+global:
+  instanceId: "mq-bridge-prod-01"
+  logLevel: INFO
+  metricsPort: 9090
+  adminPort: 8080
+  shutdownGracePeriodSeconds: 30
+  configReloadStrategy: hot
+
+# ─── MQ Connections ─────────────────────────────────────────────
+mqConnections:
+  - id: primary-qm
+    host: mqhost.corp.internal
+    port: 1414
+    channel: APP.SVRCONN
+    queueManager: QM_PROD_01
+    transportType: CLIENT
+    credentials:
+      secretRef: mq-credentials
+      usernameKey: MQ_USER
+      passwordKey: MQ_PASSWORD
+    tls:
+      enabled: true
+      cipherSuite: TLS_AES_256_GCM_SHA384
+      trustStorePath: /certs/mq/truststore.jks
+      trustStorePasswordRef: mq-tls-secret
+      keyStorePath: /certs/mq/keystore.jks
+      keyStorePasswordRef: mq-tls-secret
+    connectionPool:
+      maxConnections: 10
+      idleTimeoutSeconds: 300
+      reconnectDelayMs: 5000
+      reconnectMaxAttempts: -1
+
+# ─── Kafka Connections ──────────────────────────────────────────
+kafkaConnections:
+  - id: primary-kafka
+    bootstrapServers: kafka-1:9093,kafka-2:9093,kafka-3:9093
+    credentials:
+      mechanism: SASL_SSL
+      saslMechanism: SCRAM-SHA-512
+      secretRef: kafka-credentials
+      usernameKey: KAFKA_USER
+      passwordKey: KAFKA_PASSWORD
+    tls:
+      enabled: true
+      trustStorePath: /certs/kafka/truststore.pem
+    producer:
+      acks: all
+      idempotent: true
+      maxInFlightPerConnection: 5
+      batchSizeBytes: 65536
+      lingerMs: 10
+      compressionType: lz4
+      retries: 2147483647
+      deliveryTimeoutMs: 120000
+      transactionalId: "mqbridge-${instanceId}"
+    schemaRegistry:
+      url: https://schema-registry.corp.internal:8081
+      credentials:
+        secretRef: sr-credentials
+
+# ─── Queue Subscriptions ───────────────────────────────────────
+subscriptions:
+  - id: orders-sub
+    mqConnectionRef: primary-qm
+    queue: ORDERS.INBOUND
+    concurrency: 4
+    prefetch: 10
+    batchSize: 1
+    receiveTimeoutMs: 5000
+    transacted: true
+
+    routing:
+      multiMatch: false
+      defaultAction: DLQ
+      rules:
+        - id: route-orders-raw
+          condition:
+            type: always
+          targets:
+            - kafkaConnectionRef: primary-kafka
+              topic: orders.raw
+              partitionKeyStrategy:
+                type: header
+                value: JMSCorrelationID
+
+        - id: route-orders-priority
+          condition:
+            type: composite
+            operator: AND
+            conditions:
+              - type: header
+                headerName: JMSPriority
+                operator: gte
+                value: "7"
+              - type: body_jsonpath
+                expression: "$.orderType"
+                operator: eq
+                value: "EXPEDITED"
+          targets:
+            - kafkaConnectionRef: primary-kafka
+              topic: orders.priority
+              partitionKeyStrategy:
+                type: body_jsonpath
+                value: "$.orderId"
+
+    transform:
+      mode: json_wrap
+      jsonWrap:
+        includeHeaders: true
+        includeMQMD: true
+        bodyEncoding: UTF-8
+        timestampFormat: ISO8601
+        additionalFields:
+          source: "mq-bridge"
+          environment: "production"
+      headerMapping:
+        - from: JMSCorrelationID
+          to: x-correlation-id
+        - from: JMSMessageID
+          to: x-mq-message-id
+        - from: JMSTimestamp
+          to: x-mq-timestamp
+      valueSchema:
+        format: NONE
+
+    errorHandling:
+      retryPolicy:
+        maxAttempts: 3
+        backoff:
+          type: exponential
+          initialDelayMs: 1000
+          maxDelayMs: 30000
+          multiplier: 2.0
+      poisonMessage:
+        strategy: DLQ_AFTER_RETRIES
+        backoffRedeliveryCount: 5
+      dlq:
+        type: kafka
+        kafkaTopic: mq-bridge.dlq
+        kafkaConnectionRef: primary-kafka
+        mqQueue: ORDERS.DLQ
+        includeErrorMetadata: true
+
+    idempotency:
+      enabled: true
+      dedupKeyStrategy:
+        type: mqmd_field
+        value: MessageId
+      dedupWindowMinutes: 60
+      dedupStore: in_memory
+
+    ordering:
+      guarantee: per_key
+
+    delivery:
+      mode: at_least_once

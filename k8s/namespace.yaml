@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mq-bridge
+  labels:
+    app.kubernetes.io/name: mq-kafka-bridge
+    app.kubernetes.io/part-of: messaging-platform

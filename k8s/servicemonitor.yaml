@@ -1,0 +1,20 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mq-kafka-bridge
+  namespace: mq-bridge
+  labels:
+    app.kubernetes.io/name: mq-kafka-bridge
+    release: prometheus  # Match your Prometheus operator release label
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mq-kafka-bridge
+  endpoints:
+    - port: http
+      path: /q/metrics
+      interval: 15s
+      scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+      - mq-bridge
